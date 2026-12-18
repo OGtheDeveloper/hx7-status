@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>מי בבית</title>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#f1f1f1);--mute:light-dark(#666,#9aa);--home:#00a05a;--away:#e6261f;--unk:#999;--card:light-dark(#f3f5f8,#171b22)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Rubik,system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+header{padding:28px 20px 8px;max-width:720px;margin:0 auto;width:100%}
+h1{font-size:40px;line-height:1.05;font-weight:800;margin:0}
+#sub{color:var(--mute);margin:6px 0 0;font-size:15px}
+main{flex:1;max-width:720px;margin:0 auto;width:100%;padding:16px 20px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));align-content:start}
+.p{background:var(--card);border-radius:24px;padding:28px 24px;display:flex;flex-direction:column;gap:10px;border-inline-start:10px solid var(--unk)}
+.p.home{border-color:var(--home)}.p.away{border-color:var(--away)}
+.n{font-size:28px;font-weight:800}
+.s{font-size:22px;font-weight:600;display:flex;align-items:center;gap:10px}
+.dot{width:16px;height:16px;border-radius:50%;background:var(--unk)}
+.home .dot{background:var(--home);box-shadow:0 0 0 6px color-mix(in srgb,var(--home) 25%,transparent)}
+.away .dot{background:var(--away)}
+.t{color:var(--mute);font-size:14px}
+footer{color:var(--mute);font-size:13px;text-align:center;padding:16px}
+</style>
+</head>
+<body>
+<header><h1>מי בבית?</h1><p id="sub">מתחבר…</p></header>
+<main id="list"></main>
+<footer>המצב מתעדכן אוטומטית כשהטלפון מתחבר לווי־פיי של הבית או מתנתק ממנו</footer>
+<script>
+{
+// ===== הגדרות: לשנות כאן =====
+const TOPIC = "home-ixy4ew96ndjlski01f7g";   // הערוץ הפרטי, לא לשתף
+const PEOPLE = [
+  { id: "a", name: "אופק" },
+  { id: "b", name: "יהב" }
+];
+const STALE_HOURS = 12; // אחרי כמה שעות בלי דיווח המצב נחשב "לא ידוע"
+// ============================
+
+const KEY = "whoshome:" + TOPIC;
+let state = {};
+try { state = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
+
+const list = document.getElementById("list"), sub = document.getElementById("sub");
+
+function ago(t) {
+  const m = Math.round((Date.now() / 1000 - t) / 60);
+  if (m < 1) return "עכשיו";
+  if (m < 60) return `לפני ${m} דק׳`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `לפני ${h} שע׳` : `לפני ${Math.round(h / 24)} ימים`;
+}
+
+function render() {
+  list.innerHTML = "";
+  for (const p of PEOPLE) {
+    const s = state[p.id];
+    const stale = !s || Date.now() / 1000 - s.time > STALE_HOURS * 3600;
+    const cls = !s ? "" : stale ? "" : s.status;
+    const label = !s ? "אין עדיין דיווח" : stale ? "לא ידוע" : s.status === "home" ? "בבית" : "לא בבית";
+    const el = document.createElement("section");
+    el.className = "p " + cls;
+    el.innerHTML = '<div class="n"></div><div class="s"><span class="dot"></span><span class="l"></span></div><div class="t"></div>';
+    el.querySelector(".n").textContent = p.name;
+    el.querySelector(".l").textContent = label;
+    el.querySelector(".t").textContent = s ? "דיווח אחרון " + ago(s.time) + (stale ? ` (${s.status === "home" ? "בבית" : "לא בבית"})` : "") : "";
+    list.appendChild(el);
+  }
+}
+
+function apply(msg) {
+  if (!msg || msg.event !== "message" || typeof msg.message !== "string") return;
+  const [id, status] = msg.message.trim().split(":");
+  if (!PEOPLE.some(p => p.id === id) || !["home", "away"].includes(status)) return;
+  if (state[id] && state[id].time > msg.time) return;
+  state[id] = { status, time: msg.time };
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+}
+
+async function poll() {
+  try {
+    const r = await fetch(`https://ntfy.sh/${TOPIC}/json?poll=1&since=${STALE_HOURS}h`);
+    const txt = await r.text();
+    txt.split("\n").filter(Boolean).forEach(l => { try { apply(JSON.parse(l)); } catch {} });
+    sub.textContent = "מחובר · מתעדכן בזמן אמת";
+  } catch { sub.textContent = "אין חיבור, מוצג המצב האחרון שנשמר"; }
+  render();
+}
+
+function live() {
+  const es = new EventSource(`https://ntfy.sh/${TOPIC}/sse`);
+  es.onmessage = e => { try { apply(JSON.parse(e.data)); render(); } catch {} };
+  es.onerror = () => { sub.textContent = "מתחבר מחדש…"; };
+  es.onopen = () => { sub.textContent = "מחובר · מתעדכן בזמן אמת"; };
+}
+
+render();
+poll().then(live);
+setInterval(render, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+}
+</script>
+</body>
+</html>
